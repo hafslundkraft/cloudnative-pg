@@ -21,7 +21,9 @@ package client
 
 import (
 	"context"
+	"slices"
 
+	"github.com/cloudnative-pg/cnpg-i/pkg/wal"
 	"github.com/cloudnative-pg/machinery/pkg/log"
 	"github.com/cloudnative-pg/machinery/pkg/stringset"
 
@@ -54,4 +56,43 @@ func innerNewClient(ctx context.Context, enabledPlugin *stringset.Data) (Client,
 		plugins,
 		availableAndEnabled.ToList()...,
 	)
+}
+
+// GetAvailableWALArchiverPluginNames scans the plugin socket directory of the
+// current Pod and returns the names of the plugins whose socket is present and
+// that advertise the ARCHIVE_WAL capability. It is independent of the cluster
+// definition (and therefore of a possibly stale local cache of the Cluster
+// object); it performs read-only capability discovery only (identity + WAL
+// GetCapabilities) and never archives a WAL.
+func GetAvailableWALArchiverPluginNames(ctx context.Context) ([]string, error) {
+	contextLogger := log.FromContext(ctx)
+
+	plugins := repository.New()
+	defer plugins.Close()
+
+	availablePluginNames, err := plugins.RegisterUnixSocketPluginsInPath(
+		configuration.Current.PluginSocketDir,
+	)
+	if err != nil {
+		contextLogger.Error(err, "Error while discovering local plugins")
+		return nil, err
+	}
+	if len(availablePluginNames) == 0 {
+		return nil, nil
+	}
+
+	cli, err := WithPlugins(ctx, plugins, availablePluginNames...)
+	if err != nil {
+		return nil, err
+	}
+	defer cli.Close(ctx)
+
+	archiveCapability := wal.WALCapability_RPC_TYPE_ARCHIVE_WAL.String()
+	var result []string
+	for _, metadata := range cli.MetadataList() {
+		if slices.Contains(metadata.WALCapabilities, archiveCapability) {
+			result = append(result, metadata.Name)
+		}
+	}
+	return result, nil
 }

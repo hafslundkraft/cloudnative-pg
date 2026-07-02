@@ -301,7 +301,46 @@ func archiveWALViaPlugins(
 		}
 	}
 
+	// Stale-cache protection: the cluster definition read from the local
+	// (informer-backed) cache designates no enabled WAL-archiver plugin, yet a
+	// WAL-archiver-capable plugin socket may be physically present on this Pod
+	// (the operator injects the sidecar from the real spec). That mismatch means
+	// the local cache is lagging behind the real cluster definition, e.g. right
+	// after a promotion/recovery. Continuing would let internalRun fall through
+	// to the "backup not configured" no-op and PostgreSQL would rename
+	// .ready -> .done, permanently losing the WAL (notably the timeline-history
+	// file written once at promotion). Refuse so PostgreSQL keeps .ready and
+	// retries; the cache converges and the next attempt uploads.
+	if enabledArchiverPluginName == "" {
+		availableArchivers, err := pluginClient.GetAvailableWALArchiverPluginNames(ctx)
+		if err != nil {
+			return err
+		}
+		if staleName := findStaleWALArchiverPlugin(availableArchivers, enabledPluginNamesSet); staleName != "" {
+			contextLogger.Warning(
+				"A WAL-archiver-capable plugin socket is present on this Pod but is not "+
+					"enabled in the locally cached cluster definition; refusing to archive "+
+					"to avoid WAL loss until the cache is refreshed",
+				"pluginName", staleName,
+			)
+			return ErrMissingWALArchiverPlugin{PluginName: staleName}
+		}
+	}
+
 	return client.ArchiveWAL(ctx, cluster, postgres.BuildWALPath(pgData, walName))
+}
+
+// findStaleWALArchiverPlugin returns the name of the first WAL-archiver-capable
+// plugin that is available on the Pod but is not part of the enabled plugin set
+// derived from the (possibly stale) cluster definition, or "" if none. A
+// non-empty result indicates the local cluster cache is lagging the real spec.
+func findStaleWALArchiverPlugin(availableArchiverPlugins []string, enabledPluginNames *stringset.Data) string {
+	for _, name := range availableArchiverPlugins {
+		if !enabledPluginNames.Has(name) {
+			return name
+		}
+	}
+	return ""
 }
 
 // isCheckWalArchiveFlagFilePresent returns true if the file CheckEmptyWalArchiveFile is present in the PGDATA directory
