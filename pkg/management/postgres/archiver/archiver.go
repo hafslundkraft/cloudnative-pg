@@ -26,6 +26,7 @@ import (
 	"math"
 	"path"
 	"path/filepath"
+	"strings"
 	"time"
 
 	barmanArchiver "github.com/cloudnative-pg/barman-cloud/pkg/archiver"
@@ -92,11 +93,31 @@ func ArchiveAllReadyWALs(
 			)
 		}
 
+		// HISTDEBUG: shows whether GatherReadyWALFiles even includes the .history
+		// marker. If it silently omits .history files, the history .ready is never
+		// uploaded by CNPG here (and PG later force-dones it -> H2).
+		contextLog.Info("HISTDEBUG gathered ready WALs",
+			"ready", walList.Ready,
+			"hasMore", walList.HasMoreResults,
+		)
+
 		for _, wal := range walList.ReadyItemsToSlice() {
+			// HISTDEBUG: log each item before archiving it.
+			contextLog.Info("HISTDEBUG ArchiveAllReadyWALs item",
+				"wal", wal,
+				"isHistory", strings.HasSuffix(wal, ".history"),
+			)
 			if err := internalRun(ctx, pgData, cluster, wal); err != nil {
 				return err
 			}
 
+			// HISTDEBUG: a MarkAsDone for a *.history file that reaches this point
+			// without a corresponding successful upload in internalRun is the
+			// smoking gun for H1.
+			contextLog.Info("HISTDEBUG ArchiveAllReadyWALs marking done",
+				"wal", wal,
+				"isHistory", strings.HasSuffix(wal, ".history"),
+			)
 			if err := walList.MarkAsDone(ctx, wal); err != nil {
 				return err
 			}
@@ -128,6 +149,14 @@ func Run(
 	walName string,
 ) error {
 	contextLog := log.FromContext(ctx)
+
+	// HISTDEBUG: this is what PG's archive_command drives. If 0000000N.history
+	// never appears here on the managed primary, PG never asked to archive it
+	// (consistent with a pre-existing .done).
+	contextLog.Info("HISTDEBUG Run entry",
+		"walName", walName,
+		"isHistory", strings.HasSuffix(walName, ".history"),
+	)
 
 	if cluster.IsReplica() {
 		if podName != cluster.Status.CurrentPrimary && podName != cluster.Status.TargetPrimary {
@@ -162,12 +191,28 @@ func internalRun(
 	contextLog := log.FromContext(ctx)
 	startTime := time.Now()
 
+	// HISTDEBUG: entry point of the per-file archiving logic.
+	contextLog.Info("HISTDEBUG internalRun entry",
+		"walName", walName,
+		"isHistory", strings.HasSuffix(walName, ".history"),
+	)
+
 	// We allow plugins to archive WALs even if there is no plugin
 	// directly enabled by the user, to retain compatibility with
 	// the old API.
 	if err := archiveWALViaPlugins(ctx, cluster, pgData, walName); err != nil {
 		return err
 	}
+
+	// HISTDEBUG: shows whether the plugin path was taken. When enabledPlugin is
+	// non-empty, internalRun returns right after this without going through the
+	// Barman upload path below, so the plugin is responsible for the actual
+	// upload (or the lack of one).
+	contextLog.Info("HISTDEBUG internalRun after plugins",
+		"walName", walName,
+		"isHistory", strings.HasSuffix(walName, ".history"),
+		"enabledPlugin", cluster.GetEnabledWALArchivePluginName(),
+	)
 
 	// If the used chosen a plugin to do WAL archiving, we don't
 	// trigger the legacy archiving process.

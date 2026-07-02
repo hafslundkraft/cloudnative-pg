@@ -59,6 +59,7 @@ import (
 	"github.com/cloudnative-pg/cloudnative-pg/pkg/configfile"
 	"github.com/cloudnative-pg/cloudnative-pg/pkg/management/external"
 	"github.com/cloudnative-pg/cloudnative-pg/pkg/management/postgres/constants"
+	"github.com/cloudnative-pg/cloudnative-pg/pkg/management/postgres/histdebug"
 	postgresSpec "github.com/cloudnative-pg/cloudnative-pg/pkg/postgres"
 	"github.com/cloudnative-pg/cloudnative-pg/pkg/system"
 	"github.com/cloudnative-pg/cloudnative-pg/pkg/utils"
@@ -667,6 +668,12 @@ func (info InitInfo) writeRecoveryConfiguration(cluster *apiv1.Cluster, recovery
 		return fmt.Errorf("cannot write recovery config: %w", err)
 	}
 
+	// HISTDEBUG: confirm archiving is disabled and capture the pre-promotion
+	// state. This function has no context.Context, so we use a background one;
+	// PGDATA usually has no history yet at this point.
+	log.Info("HISTDEBUG recovery: archive_command set to 'false'", "pgData", info.PgData)
+	histdebug.LogArchiveStatusSnapshot(context.Background(), info.PgData, "recovery:after-archive-command-false")
+
 	// Now we need to choose which parameters to use to complete the recovery
 	// of this PostgreSQL instance.
 	// We know the values that these parameters had when the backup was started
@@ -916,6 +923,9 @@ func (info InitInfo) ConfigureInstanceAfterRestore(ctx context.Context, cluster 
 	instance := info.GetInstance(cluster)
 	instance.Env = env
 
+	// HISTDEBUG: state before the recovered server is started/promoted.
+	histdebug.LogArchiveStatusSnapshot(ctx, info.PgData, "restore:before-verify")
+
 	if err := instance.VerifyPgDataCoherence(ctx); err != nil {
 		contextLogger.Error(err, "while ensuring pgData coherence")
 		return err
@@ -935,6 +945,12 @@ func (info InitInfo) ConfigureInstanceAfterRestore(ctx context.Context, cluster 
 			return fmt.Errorf("while waiting for PostgreSQL to stop recovery mode: %w", err)
 		}
 
+		// HISTDEBUG: promotion is done and 0000000N.history now exists. If it is
+		// already .done here, the .ready->.done flip is PostgreSQL's own (H2) at
+		// recovery exit; if it is still .ready, the flip happens later (C/E).
+		histdebug.LogArchiveStatusSnapshot(ctx, info.PgData, "restore:after-recovery-finished")
+		histdebug.LogHistoryFileContents(ctx, info.PgData, "restore:after-recovery-finished")
+
 		return nil
 	}); err != nil {
 		return err
@@ -945,6 +961,10 @@ func (info InitInfo) ConfigureInstanceAfterRestore(ctx context.Context, cluster 
 	if _, err := configurePostgresOverrideConfFile(info.PgData, primaryConnInfo, slotName); err != nil {
 		return fmt.Errorf("while configuring replica: %w", err)
 	}
+
+	// HISTDEBUG: final archive_status state at the end of the recovery-Job
+	// configuration step (runs on both the primary and replica-mode paths).
+	histdebug.LogArchiveStatusSnapshot(ctx, info.PgData, "restore:after-configure")
 
 	if info.ApplicationUser == "" || info.ApplicationDatabase == "" {
 		log.Debug("configure new instance not ran, cluster is running in replica mode or missing user or database")

@@ -51,6 +51,7 @@ import (
 	"k8s.io/client-go/util/retry"
 
 	apiv1 "github.com/cloudnative-pg/cloudnative-pg/api/v1"
+	"github.com/cloudnative-pg/cloudnative-pg/pkg/management/postgres/histdebug"
 	"github.com/cloudnative-pg/cloudnative-pg/pkg/management/postgres/logpipe"
 	"github.com/cloudnative-pg/cloudnative-pg/pkg/management/postgres/pool"
 	postgresutils "github.com/cloudnative-pg/cloudnative-pg/pkg/management/postgres/utils"
@@ -1567,6 +1568,10 @@ func (instance *Instance) tryCheckpointBeforeShutdown(ctx context.Context, mode 
 	contextLogger := log.FromContext(ctx).WithName("checkpoint_before_shutdown")
 	contextLogger.Info("Attempting checkpoint before shutdown")
 
+	// HISTDEBUG: the recovery Job cycles PostgreSQL start/stop ~3x; snapshot
+	// around the shutdown so we can see whether a cycle flips the history marker.
+	histdebug.LogArchiveStatusSnapshot(ctx, instance.PgData, "shutdown:before-checkpoint")
+
 	if mode == shutdownModeImmediate {
 		contextLogger.Info("Skipping checkpoint: immediate shutdown requested")
 		return
@@ -1596,4 +1601,7 @@ func (instance *Instance) tryCheckpointBeforeShutdown(ctx context.Context, mode 
 	}
 
 	contextLogger.Info("Checkpoint completed successfully")
+
+	// HISTDEBUG: state right after the pre-shutdown checkpoint.
+	histdebug.LogArchiveStatusSnapshot(ctx, instance.PgData, "shutdown:after-checkpoint")
 }

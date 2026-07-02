@@ -34,6 +34,7 @@ import (
 	apiv1 "github.com/cloudnative-pg/cloudnative-pg/api/v1"
 	"github.com/cloudnative-pg/cloudnative-pg/internal/controller"
 	"github.com/cloudnative-pg/cloudnative-pg/pkg/management/postgres/archiver"
+	"github.com/cloudnative-pg/cloudnative-pg/pkg/management/postgres/histdebug"
 	"github.com/cloudnative-pg/cloudnative-pg/pkg/specs"
 )
 
@@ -127,6 +128,11 @@ func (r *InstanceReconciler) verifyPgDataCoherenceForPrimary(ctx context.Context
 		}
 
 		// We archive every WAL that have not been archived from the latest postmaster invocation.
+		// HISTDEBUG: bracket ArchiveAllReadyWALs. If 0000000N.history is already
+		// .done at "before", the flip predates the managed instance (H2 or the
+		// recovery Job; D-vs-E localises it). If it is .ready at "before" and
+		// .done at "after", ArchiveAllReadyWALs did it (H1) and hook F names how.
+		histdebug.LogArchiveStatusSnapshot(ctx, r.instance.PgData, "managed-startup:before-ArchiveAllReadyWALs")
 		if err := archiver.ArchiveAllReadyWALs(ctx, cluster, r.instance.PgData); err != nil {
 			var missingPluginError archiver.ErrMissingWALArchiverPlugin
 			if errors.As(err, &missingPluginError) {
@@ -136,6 +142,7 @@ func (r *InstanceReconciler) verifyPgDataCoherenceForPrimary(ctx context.Context
 			}
 			return fmt.Errorf("while ensuring all WAL files are archived: %w", err)
 		}
+		histdebug.LogArchiveStatusSnapshot(ctx, r.instance.PgData, "managed-startup:after-ArchiveAllReadyWALs")
 
 		err = r.instance.Rewind(ctx)
 		if err != nil {
