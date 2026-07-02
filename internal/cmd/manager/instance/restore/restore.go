@@ -32,6 +32,7 @@ import (
 
 	"github.com/cloudnative-pg/cloudnative-pg/pkg/management"
 	"github.com/cloudnative-pg/cloudnative-pg/pkg/management/postgres"
+	"github.com/cloudnative-pg/cloudnative-pg/pkg/management/postgres/histdebug"
 )
 
 type restoreRunnable struct {
@@ -82,6 +83,11 @@ func restoreSubCommand(ctx context.Context, info postgres.InitInfo, cli client.C
 	}
 
 	contextLogger.Info("restore command execution completed without errors")
+
+	// HISTDEBUG: the last archive_status state the recovery Job leaves on the
+	// PVC. Compare with the managed instance's first snapshot (hook E) — any
+	// change between them happened during the Job->managed handoff / PG startup.
+	histdebug.LogArchiveStatusSnapshot(ctx, info.PgData, "restore-job:exit")
 
 	return nil
 }
