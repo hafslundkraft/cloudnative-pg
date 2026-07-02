@@ -7,10 +7,8 @@
 # operator image to ghcr.io/<owner>/cloudnative-pg.
 #
 # On this branch it builds the HISTDEBUG-instrumented image (see
-# pkg/management/postgres/histdebug). Triggers:
-#   * push to debug/history-archive-forcedone  -> tag histdebug-<short-sha>
-#   * push of a v*-histdebug* tag              -> tag <version>-histdebug...
-#   * manual workflow_dispatch                 -> tag histdebug-<short-sha>
+# pkg/management/postgres/histdebug). The image tag always matches the
+# branch the workflow runs on (slashes replaced with dashes).
 name: build-fork-image
 
 on:
@@ -38,10 +36,9 @@ jobs:
           check-latest: true
       - name: Build meta
         run: |
-          tag="${GITHUB_REF#refs/tags/v}"
-          # Not a v* tag push (branch push or manual dispatch): derive a
-          # readable tag from the short commit SHA.
-          [ "${GITHUB_REF}" = "${tag}" ] && tag="histdebug-$(git rev-parse --short HEAD)"
+          # Name the tag after the branch the workflow is running on, since
+          # docker tags can't contain slashes.
+          tag="${GITHUB_REF_NAME//\//-}"
           echo "IMAGE_TAG=${tag}" >> "$GITHUB_ENV"
           echo "VERSION=${tag}" >> "$GITHUB_ENV"
           echo "COMMIT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
